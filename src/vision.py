@@ -30,7 +30,7 @@ class VisionCaptioner:
 
         # Select device and assign it
         self.device: torch.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.model.to(self.device)
+        self.model.to(self.device)  # type: ignore[arg-type]  # transformers wraps from_pretrained, typing is wrong
 
     def describe(self, image_path: str) -> str:
         """

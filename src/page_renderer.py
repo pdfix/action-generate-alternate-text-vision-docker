@@ -118,11 +118,23 @@ def describe_blank_image(image_path: str) -> str:
         Description like "Blank white image", or empty string when the image has content.
     """
     with Image.open(image_path) as image:
-        darkest, lightest = image.convert("L").getextrema()
-    if lightest - darkest > BLANK_BRIGHTNESS_RANGE:
+        darkest_value: int = 0
+        lightest_value: int = 0
+        # Single band gives a pair of numbers (int in practice, float in the stubs), several bands a pair per band
+        extrema: tuple[float, float] | tuple[tuple[int, int], ...] = image.convert("L").getextrema()
+        if isinstance(extrema[0], float | int):
+            darkest_value = int(extrema[0])
+        else:
+            darkest_value = extrema[0][0]
+        if isinstance(extrema[1], float | int):
+            lightest_value = int(extrema[1])
+        else:
+            lightest_value = extrema[0][1]
+
+    if lightest_value - darkest_value > BLANK_BRIGHTNESS_RANGE:
         return ""
-    if darkest >= WHITE_BRIGHTNESS:
+    if darkest_value >= WHITE_BRIGHTNESS:
         return "Blank white image"
-    if lightest <= BLACK_BRIGHTNESS:
+    if lightest_value <= BLACK_BRIGHTNESS:
         return "Blank black image"
     return "Blank single-color image"
