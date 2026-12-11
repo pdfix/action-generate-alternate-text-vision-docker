@@ -14,11 +14,11 @@ from constants import CONFIG_FILE, IMAGE_FILE_EXT_REGEX, SUPPORTED_IMAGE_EXT
 from exceptions import (
     EC_ARG_GENERAL,
     MESSAGE_ARG_GENERAL,
-    ArgumentException,
     ArgumentInputNotImageException,
     ArgumentInputNotPdfException,
     ArgumentOutputExtensionException,
     ArgumentOutputFolderNotExistsException,
+    ArgumentParamsException,
     ArgumentZoomException,
     ExpectedException,
     InvalidRegexOrTemplateException,
@@ -30,28 +30,6 @@ from process_image import generate_alt_text_into_txt
 from process_pdf import GenerateAltTextsInPdf
 
 logger: logging.Logger = get_logger("app_logger")
-
-DEFAULT_TAGS: str = "Figure"
-
-
-def str2bool(value: Any) -> bool:
-    """
-    Helper function to convert argument to boolean.
-
-    Args:
-        value (Any): The value to convert to boolean.
-
-    Returns:
-        Parsed argument as boolean.
-    """
-    if isinstance(value, bool):
-        return value
-    if value.lower() in ("yes", "true", "t", "1"):
-        return True
-    elif value.lower() in ("no", "false", "f", "0"):
-        return False
-    else:
-        raise ArgumentException(f"{MESSAGE_ARG_GENERAL} Boolean value expected.")
 
 
 def set_arguments(
@@ -90,23 +68,12 @@ def set_arguments(
                 parser.add_argument(
                     "--password", type=str, default="", help="Password to open a password-protected PDF document."
                 )
-            case "overwrite":
-                parser.add_argument(
-                    "--overwrite",
-                    type=str2bool,
-                    default=False,
-                    help="Overwrite alternate text if already present in the tag",
-                )
             case "params":
                 parser.add_argument(
                     "--params",
                     type=str,
                     required=False,
-                    help="Path to JSON file with tag filter parameters (required for PDF → PDF).",
-                )
-            case "zoom":
-                parser.add_argument(
-                    "--zoom", type=float, default=2.0, help="Zoom level for the PDF page rendering (default: 2.0)."
+                    help="Path to JSON file with parameters tag_names, overwrite and zoom (required for PDF → PDF).",
                 )
 
 
@@ -169,38 +136,87 @@ def check_input_file(input_path: str, output_extension: str) -> None:
         raise ArgumentInputNotImageException(input_path)
 
 
-def check_zoom(zoom: float) -> None:
+def read_params(params_path: Optional[str]) -> dict[str, Any]:
     """
-    Check the rendering zoom level.
+    Read the params JSON file into a dictionary of param name and value.
 
     Args:
-        zoom (float): Zoom level for rendering the page.
-    """
-    if zoom < 1.0 or zoom > 4.0:
-        raise ArgumentZoomException()
-
-
-def resolve_regex_template(params_path: Optional[str]) -> str | Path | dict:
-    """
-    Resolve tag filter from --params (regex or template) or the default Figure regex.
-
-    Args:
-        params_path (Optional[str]): Path to params JSON, or None.
+        params_path (Optional[str]): Path to params JSON file; PDF → PDF needs it.
 
     Returns:
-        Either a regex string or a template dict.
+        Param values by name.
     """
     if not params_path:
-        return DEFAULT_TAGS
-
-    params_parser = ParamsParser(params_path)
+        raise ArgumentParamsException("PDF to PDF needs --params.")
+    params_parser = ParamsParser(params_path, [])
     params_parser.parse()
-    tag_names: Any = params_parser.get("tag_names")
-    if isinstance(tag_names, str):
-        return tag_names
-    if isinstance(tag_names, dict):
-        return tag_names
-    raise InvalidRegexOrTemplateException()
+    return params_parser.params
+
+
+def check_regex_or_template(params: dict[str, Any], name: str) -> Any:
+    """
+    Selection of tags from params: regex text or template object.
+
+    Args:
+        params (dict[str, Any]): Params from the params JSON file.
+        name (str): Param name, "tag_names".
+
+    Returns:
+        Regex (str) or template (dict).
+    """
+    try:
+        value: Any = params[name]
+    except KeyError:
+        raise ArgumentParamsException(f"Missing parameter '{name}'.")
+    if not isinstance(value, (str, dict)):
+        raise InvalidRegexOrTemplateException()
+    return value
+
+
+def check_overwrite(params: dict[str, Any]) -> bool:
+    """
+    Whether already existing alternate text is overwritten, from params.
+
+    Args:
+        params (dict[str, Any]): Params from the params JSON file.
+
+    Returns:
+        True to overwrite existing alternate text.
+    """
+    try:
+        value: Any = params["overwrite"]
+    except KeyError:
+        raise ArgumentParamsException("Missing parameter 'overwrite'.")
+    # PDFix Desktop writes JSON true/false; text is accepted for params written by hand
+    if isinstance(value, bool):
+        return value
+    if str(value).lower() in ("yes", "true", "t", "1"):
+        return True
+    if str(value).lower() in ("no", "false", "f", "0"):
+        return False
+    raise ArgumentParamsException(f"Parameter 'overwrite' must be true or false, not '{value}'.")
+
+
+def check_zoom(params: dict[str, Any]) -> float:
+    """
+    Zoom level for rendering tag areas, from params.
+
+    Args:
+        params (dict[str, Any]): Params from the params JSON file.
+
+    Returns:
+        Zoom level from 1.0 to 4.0.
+    """
+    try:
+        # PDFix Desktop writes the value as text ("2.0") or as number when the user changes it
+        zoom: float = float(params["zoom"])
+    except KeyError:
+        raise ArgumentParamsException("Missing parameter 'zoom'.")
+    except (TypeError, ValueError):
+        raise ArgumentParamsException(f"Parameter 'zoom' must be a number, not '{params['zoom']}'.")
+    if zoom < 1.0 or zoom > 4.0:
+        raise ArgumentZoomException()
+    return zoom
 
 
 # @KA:action pdfix_generate_alternate_text_vision
@@ -257,37 +273,41 @@ def resolve_regex_template(params_path: Optional[str]) -> str | Path | dict:
 def run_generate_alt_text_subcommand(args) -> None:
     output_extension: str = check_output_file(args.output)
     check_input_file(args.input, output_extension)
-    check_zoom(args.zoom)
 
     if output_extension == ".txt":
         generate_alt_text_into_txt(args.input, args.output, args.model)
         return
 
-    tag_filter: str | Path | dict = resolve_regex_template(getattr(args, "params", None))
-    if isinstance(tag_filter, dict):
+    params: dict[str, Any] = read_params(args.params)
+    tag_names: Any = check_regex_or_template(params, "tag_names")
+    overwrite: bool = check_overwrite(params)
+    zoom: float = check_zoom(params)
+    if isinstance(tag_names, dict):
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".json") as template_file:
             with open(template_file.name, "w", encoding="utf-8") as template_file_write:
-                json.dump(tag_filter, template_file_write)
-            generate_alt_text_in_pdf(args, Path(template_file.name))
+                json.dump(tag_names, template_file_write)
+            generate_alt_text_in_pdf(args, Path(template_file.name), overwrite, zoom)
     else:
-        generate_alt_text_in_pdf(args, tag_filter)
+        generate_alt_text_in_pdf(args, tag_names, overwrite, zoom)
 
 
-def generate_alt_text_in_pdf(args, regex_template: str | Path) -> None:
+def generate_alt_text_in_pdf(args, regex_template: str | Path, overwrite: bool, zoom: float) -> None:
     """
     Generate alternate texts for selected tags in PDF document.
 
     Args:
         args: Parsed command line arguments.
         regex_template (str | Path): Regex or path to template JSON for matching tags.
+        overwrite (bool): Overwrite already existing alternate text.
+        zoom (float): Zoom level for rendering the tag areas.
     """
     processor: GenerateAltTextsInPdf = GenerateAltTextsInPdf(
         args.input,
         args.output,
         args.name,
         args.key,
-        args.overwrite,
-        args.zoom,
+        overwrite,
+        zoom,
         args.model,
         regex_template,
         args.password,
@@ -323,7 +343,7 @@ def main() -> None:
     generate_alt_text_subparser = subparsers.add_parser("generate-alt-text", help=generate_alt_text_help)
     set_arguments(
         generate_alt_text_subparser,
-        ["name", "key", "input", "output", "password", "overwrite", "zoom", "model", "params"],
+        ["name", "key", "input", "output", "password", "model", "params"],
         True,
         "The output PDF or TXT file",
     )

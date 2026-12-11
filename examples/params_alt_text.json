@@ -11,5 +11,13 @@
                 "value": ".*"
             }
         ]
+    },
+    {
+        "name": "overwrite",
+        "value": false
+    },
+    {
+        "name": "zoom",
+        "value": "2.0"
     }
 ]

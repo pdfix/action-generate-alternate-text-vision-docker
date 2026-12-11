@@ -70,53 +70,41 @@ docker run --rm -v "$(pwd)":/data -w /data pdfix/generate-alternate-text-vision:
 | `--output`, `-o` | yes | Path for output `.pdf` or `.txt` (must match mode) | Output file |
 | `--password` | no | String (default: empty) | Password to open a password-protected PDF |
 | `--model` | no | Path to model directory inside the container (default: `model`); must not contain `..` | Local Vision model path |
-| `--params` | for PDF → PDF | Path to a `.json` file | Tag filter parameters (see [Params JSON](#params-json)) |
-| `--overwrite` | no | Boolean string: `true`/`false`, `yes`/`no`, `1`/`0` (default: `false`) | Overwrite existing Alt text |
-| `--zoom` | no | Float (default **2.0**) | Page render zoom for PDF mode |
+| `--params` | for PDF → PDF | Path to a `.json` file | Tags, overwrite and zoom (see [Params JSON](#params-json)); not used for image → TXT |
 | `--name` | no | String (PDFix account license name) | PDFix license name |
 | `--key` | no | String (PDFix account license key) | PDFix license key |
 
-Default tag filter when `--params` is omitted: `Figure`.
-
 ## Params JSON
 
-`--params` points to a JSON array of parameter objects. Each object has at least `name` and `value`; the CLI reads those fields to decide which tags to process (PDF → PDF only).
+`--params` points to a JSON array of parameter objects, as PDFix Desktop writes it. Each object has at least `name` and `value`; all params are required (PDF → PDF only).
 
-### `tag_names`
+| Name | Value (PDFix Desktop default) | Description |
+|---|---|---|
+| `tag_names` | ECMAScript regex of tag names, or a template `tag_update` object (`Figure`) | Tags to process |
+| `overwrite` | `true` or `false` (`false`) | Overwrite existing alternate text |
+| `zoom` | Number or text, range **1.0–4.0** (`2.0`) | Page render zoom |
 
-`tag_names` is an ECMAScript regular expression matching tag names, or a template `tag_update` object.
-
-Example (`examples/params_alt_text.json`) — match `Figure` tags:
+Example (`examples/params_alt_text.json` without the Desktop-only fields) — `Figure` tags:
 
 ```json
 [
-    {
-        "title": "Tags",
-        "desc": "Specify the tags using a ECMAScript regular expression or define them by template tag_update",
-        "name": "tag_names",
-        "type": "tag",
-        "value": "Figure",
-        "values": [
-            {
-                "desc": "All tags",
-                "value": ".*"
-            }
-        ]
-    }
+    {"name": "tag_names", "value": "Figure"},
+    {"name": "overwrite", "value": false},
+    {"name": "zoom", "value": "2.0"}
 ]
 ```
 
-Use `"value": ".*"` to match all tags.
+Use `"value": ".*"` in `tag_names` to match all tags.
 
 ## How it works
 
-- **PDF → PDF:** every tag matching `tag_names` (default `Figure`) gets a caption of the ViT + GPT-2 model as alternate text (`Alt`). Without `--overwrite`, tags that already have alternate text keep it (the log shows the kept text).
-- **Area of a tag:** the page and area come from the tag (its `BBox` attribute, else its content); tags without them are skipped with a warning. The area is rendered at `--zoom` into `image_<id>.jpg` in the working folder and deleted after use.
+- **PDF → PDF:** every tag matching `tag_names` gets a caption of the ViT + GPT-2 model as alternate text (`Alt`). Without `overwrite`, tags that already have alternate text keep it (the log shows the kept text).
+- **Area of a tag:** the page and area come from the tag (its `BBox` attribute, else its content); tags without them are skipped with a warning. The area is rendered at `zoom` into `image_<id>.jpg` in the working folder and deleted after use.
 - **Blank areas:** an area of one colour gets `Blank white image`, `Blank black image` or `Blank single-color image` without calling the model.
 - **Captions** are short, English and lowercase, without a final period. The model is loaded once per run and runs offline on the CPU.
 - **Image → TXT:** the caption of the image is saved in the TXT file.
 - **Errors of one tag** (for example rendering) are logged, the tag is skipped and the next one is processed.
-- **Checks before processing:** output extension (16) and folder (13), input (14 / 15), zoom (17), params (11 / 12), then the PDFix license.
+- **Checks before processing:** output extension (16) and folder (13), input (14 / 15), params (11 / 12) and zoom (17), then the PDFix license.
 
 ## Exit codes
 
